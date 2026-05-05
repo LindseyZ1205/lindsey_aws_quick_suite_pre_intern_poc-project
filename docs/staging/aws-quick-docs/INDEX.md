@@ -12,6 +12,8 @@
 对应官方文档：`https://docs.aws.amazon.com/quick/latest/userguide/`
 
 - [What is Amazon Quick](user-guide/what-is.md) — Amazon Quick 是什么：产品全貌、六大子产品、账户体系、用户角色
+- [Key concepts](user-guide/quicksight-terminology.md) — 核心术语：SPICE、Analysis、Dashboard、Data Preparation 等
+- [How Amazon Quick works](user-guide/how-quicksuite-works.md) — 工作原理：六大模块的能力、架构关系、工作流详解
 
 ---
 
