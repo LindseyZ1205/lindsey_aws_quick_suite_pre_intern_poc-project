@@ -414,11 +414,251 @@ Orchestration 层需要把这些异构结果统一成 LLM 能理解的 context�
 
 ---
 
-## 6. 下一步行动（待讨论）
+## 6. 结论：选定痛点 1 + 痛点 4，合并为一个 POC
 
-> 以下是 Mentor 和实习生需要共同决定的事项，本文档仅提供选项。
+### 6.1 为什么选这两个？
 
-- [ ] 从以上 5 个痛点中选定 1-2 个方向深入调研
-- [ ] 精读 Tier 1 博客，提取技术细节
-- [ ] 设计 POC 的具体 scope 和技术方案
-- [ ] 评估哪个方向最适合作为提前准备的 GitHub Demo
+经过对比分析，我们决定聚焦 **痛点 1（Permission-Aware Inference）** 和 **痛点 4（Inference Cost Optimization）**，并将它们合并为一个统一的 POC 项目。
+
+**核心洞察：这两个痛点在架构上有天然的交汇点。**
+
+一个"语义缓存"如果不考虑权限，就是一个通用的 tutorial 级别的项目（网上到处都是）。但在企业场景中，**同一个问题，不同权限的用户应该得到不同的答案**。把"权限隔离"注入到"语义缓存"中，就变成了一个 non-trivial 的工程问题 —— 这正是 Inference & Orchestration 团队每天面对的。
+
+**选择理由：**
+
+| 评估维度 | 痛点 1 + 4 结合 | 说明 |
+|---------|----------------|------|
+| 与 Pankhuri 团队职责的匹配 | ★★★★★ | Inference（推理）= 痛点 4；权限贯穿推理链 = 痛点 1。这就是她团队的名字 |
+| 入职前可做出 working demo | ★★★★ | 用模拟数据 + 模拟权限体系即可验证核心逻辑 |
+| Presentation 冲击力 | ★★★★★ | 有成本数字（cache hit rate, cost reduction）+ 安全数字（zero permission violation）|
+| 体现深入理解产品 | ★★★★★ | 不是做通用缓存，而是解决"企业权限 + AI 推理"的交叉问题 |
+| 客户案例支撑 | ★★★★★ | NFL IQ（100K 用户高并发）、Tradeshift（multi-tenant 权限隔离）、Dataset Q&A（RLS/CLS）|
+| 12 周可交付 | ★★★★ | scope 可控：核心是 embedding + permission hash + cache logic |
+
+**为什么不选其他三个：**
+
+- **痛点 2（Multi-Source Orchestration）**：太宽泛。"智能选择数据源"这件事 scope 不好切 —— 做小了就是一个 if-else 路由，做大了要处理 DAG 编排、延迟管理、结果融合，12 周不够。
+- **痛点 3（Observability）**：偏内部工具。Presentation 时很难讲出客户故事（"我做了一个给工程师用的 debug 工具"vs"我帮客户省了 40% 的 AI 推理成本"）。而且不接触真实生产系统的 trace 数据，很难做出有说服力的 demo。
+- **痛点 5（Agent Safety）**：概念上很性感（AI safety 是热门话题），但实现上需要深入理解团队内部的 agent 执行框架 —— 这是入职前拿不到的。而且偏 policy/rule engine 层面，engineering 深度不如痛点 1+4。
+
+### 6.2 POC 要解决的问题：从"没有解决"到"解决后"
+
+#### 没有解决时的状态（Current State / Pain）
+
+以 **NFL IQ** 场景为例（100K+ 球迷使用 Quick Suite AI agent）：
+
+**问题 A：推理成本失控**
+
+- 周日比赛日，10,000 个球迷在 30 分钟内问本质相同的问题："How did the Chiefs do today?"（表述各异：Chiefs score, KC game result, what happened with Kansas City...）
+- 每一个请求都走完整链路：query understanding → data retrieval → context construction → LLM inference → response generation
+- LLM 调用成本 ~$0.01-0.05/request × 10,000 = **$100-500 被浪费在重复推理上**
+- 而且 P50 延迟 2-5 秒，用户体验差
+
+**问题 B：权限泄露风险**
+
+- 如果换成企业场景（比如 Tradeshift 的 multi-tenant 嵌入式分析）：
+  - 买家 A 只能看自己的发票数据
+  - 买家 B 只能看自己的发票数据
+  - 卖家 C 可以看所有关联买家的数据
+- 如果用"通用语义缓存"：A 问了 "What's my outstanding balance?"，缓存了答案 "$15,000"。B 问了类似的问题，语义匹配命中了缓存 —— **返回了 A 的数据给 B**。这就是 permission violation。
+- 所以"不做权限感知的缓存"在企业场景中是 **不可用的**，甚至是 **危险的**。
+
+**问题 C：两难困境**
+
+- 如果不做缓存 → 成本高、延迟大
+- 如果做通用缓存 → 权限泄露
+- 如果按 UserID 做独立缓存 → 缓存命中率极低（每个用户的缓存互相不共享），几乎等于没做
+
+#### 解决后的目标状态（Target State）
+
+- **相同权限范围的用户之间**共享缓存：如果 Alice 和 Bob 都只有美国区域的数据权限，Alice 问过的问题 Bob 可以命中缓存
+- **不同权限范围的用户之间**严格隔离：VP（全球权限）的缓存绝不会被区域经理（美国权限）命中
+- **Cache hit rate > 40%**（企业工作负载），意味着 40% 的 LLM 调用被省掉
+- **Permission violation rate = 0%**（硬约束，不可妥协）
+- **P50 延迟从 2-5s 降到 <100ms**（缓存命中时）
+
+### 6.3 选择背景数据集：为什么用 Tradeshift 而不是 NFL IQ
+
+我们需要一个博客案例作为 POC 的模拟背景数据集。对比两个候选：
+
+| 维度 | NFL IQ | Tradeshift |
+|------|--------|------------|
+| 是否已有权限隔离需求？ | ❌ 面向消费者，所有人看同样的公开数据 | ✓ Multi-tenant，买家/卖家/管理员权限不同 |
+| 是否博客里已经解决了缓存问题？ | 没有讨论缓存 | 没有讨论缓存 |
+| 数据模型是否好模拟？ | 体育统计数据，公开可获取 | 发票/交易数据，可以 synthetic generate |
+| 能否体现权限感知的价值？ | ❌ 没有权限差异，做不出"权限感知"的 demo | ✓ 天然的 multi-tenant 权限场景 |
+| 查询模式是否有重复性？ | ✓ 高度重复（同一场比赛） | ✓ 高度重复（月度报表、余额查询） |
+
+**结论：用 Tradeshift 的业务场景作为背景数据集。**
+
+理由：
+1. Tradeshift 博客 **没有** 讨论"推理层缓存"或"权限感知缓存" —— 这正是我们 POC 要补的 gap
+2. 它天然有 multi-tenant 权限模型（买家只能看自己的数据、卖家看关联数据、平台管理员看全部）
+3. 数据模型简单可模拟：invoices, payments, suppliers, buyers —— 用 Python 生成 synthetic data 即可
+4. 查询模式有高重复性："What's my outstanding balance?"、"Show payment status for last month" 这类查询每个租户都会问
+
+### 6.4 High-Level 设计概览
+
+#### 项目名称（暂定）
+
+**Permission-Aware Semantic Cache for Enterprise AI Inference**
+
+（权限感知的企业级 AI 推理语义缓存）
+
+#### 模拟场景：Tradeshift-like Multi-Tenant 电子发票平台
+
+```
+角色和权限模型：
+┌─────────────────────────────────────────────────────────────┐
+│ Platform Admin (平台管理员)                                    │
+│ → 可以看所有 tenant 的所有数据                                 │
+├─────────────────────────────────────────────────────────────┤
+│ Seller: Acme Corp (卖家)                                     │
+│ → 可以看所有与 Acme Corp 相关的交易（跨多个买家）              │
+├─────────────────────────────────────────────────────────────┤
+│ Buyer: TechStart Inc (买家 A)     │ Buyer: GlobalMfg (买家 B) │
+│ → 只能看 TechStart 自己的发票     │ → 只能看 GlobalMfg 的发票  │
+└─────────────────────────────────────────────────────────────┘
+```
+
+#### 系统架构
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        User Request                              │
+│  Query: "What's my outstanding balance?"                         │
+│  User: buyer_techstart (RLS: tenant_id = 'techstart')           │
+└─────────────────────┬───────────────────────────────────────────┘
+                      │
+                      ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Step 1: Permission Resolution (权限解析)                        │
+│                                                                  │
+│  Input:  user_id = "buyer_techstart"                             │
+│  Output: permission_profile = {                                  │
+│            rls_filters: {"tenant_id": ["techstart"]},            │
+│            cls_exclusions: [],                                    │
+│            role: "buyer"                                         │
+│          }                                                       │
+│  → permission_hash = sha256(canonical(permission_profile))       │
+│    = "b7c2a1..."                                                 │
+│                                                                  │
+│  技术：Lambda 调用 DynamoDB 中的权限配置表                        │
+└─────────────────────┬───────────────────────────────────────────┘
+                      │
+                      ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Step 2: Semantic Cache Lookup (语义缓存查询)                    │
+│                                                                  │
+│  1. query_embedding = Bedrock Titan Embeddings(user_query)       │
+│  2. 在向量索引中搜索:                                            │
+│     WHERE cosine_similarity(cached_embedding, query_embedding)   │
+│           > THRESHOLD (e.g., 0.92)                               │
+│     AND   permission_hash = "b7c2a1..."                          │
+│     AND   created_at > (now - TTL)                               │
+│                                                                  │
+│  → CACHE HIT:  返回缓存结果 (latency ~50-100ms)                 │
+│  → CACHE MISS: 继续 Step 3                                      │
+│                                                                  │
+│  技术：OpenSearch Serverless (向量搜索) 或 DynamoDB + pgvector   │
+└──────────┬──────────────────────────────────┬───────────────────┘
+           │ HIT                              │ MISS
+           ▼                                  ▼
+┌──────────────────┐          ┌───────────────────────────────────┐
+│  直接返回         │          │  Step 3: Permission-Filtered       │
+│  cached_response │          │  Data Retrieval (权限过滤的数据检索) │
+│                  │          │                                     │
+│  记录 metrics:   │          │  生成 SQL:                          │
+│  - cache_hit++   │          │  SELECT invoice_id, amount, status  │
+│  - latency_ms    │          │  FROM invoices                      │
+│  - cost_saved    │          │  WHERE tenant_id = 'techstart'  ← RLS│
+│                  │          │    AND status = 'outstanding'        │
+│                  │          │                                     │
+└──────────────────┘          │  技术：Bedrock LLM 生成 SQL +       │
+                              │        自动注入 RLS WHERE 条件       │
+                              └───────────────┬───────────────────┘
+                                              │
+                                              ▼
+                              ┌───────────────────────────────────┐
+                              │  Step 4: LLM Inference (LLM 推理)  │
+                              │                                     │
+                              │  Context = filtered_data_results    │
+                              │  Prompt = "Based on the following   │
+                              │   data for this tenant, answer..."  │
+                              │                                     │
+                              │  → LLM generates natural language   │
+                              │    response                         │
+                              │                                     │
+                              │  技术：Bedrock (Claude / Nova)      │
+                              │  成本：~$0.01-0.05 per request      │
+                              └───────────────┬───────────────────┘
+                                              │
+                                              ▼
+                              ┌───────────────────────────────────┐
+                              │  Step 5: Cache Write-Back (回写缓存)│
+                              │                                     │
+                              │  存储到向量索引:                     │
+                              │  {                                   │
+                              │    query_embedding: [...],           │
+                              │    permission_hash: "b7c2a1...",     │
+                              │    response: "Your outstanding...",  │
+                              │    dataset_version: "v2026-05-05",   │
+                              │    created_at: timestamp             │
+                              │  }                                   │
+                              │                                     │
+                              │  技术：写入 OpenSearch / DynamoDB    │
+                              └───────────────────────────────────┘
+```
+
+#### Cache Invalidation（缓存失效）
+
+```
+┌───────────────────────────────────────────────────────────┐
+│  数据源更新事件 (Data Refresh Event)                        │
+│  例：SPICE dataset "invoices" 完成了新的 ingestion          │
+└─────────────────────┬─────────────────────────────────────┘
+                      │
+                      ▼
+┌───────────────────────────────────────────────────────────┐
+│  EventBridge Rule                                          │
+│  Pattern: source = "aws.quicksight",                       │
+│           detail-type = "SPICE Ingestion State Change",    │
+│           detail.IngestionStatus = "COMPLETED"             │
+└─────────────────────┬─────────────────────────────────────┘
+                      │
+                      ▼
+┌───────────────────────────────────────────────────────────┐
+│  Lambda: Cache Invalidator                                 │
+│  → 根据 dataset_id 删除对应的所有缓存条目                   │
+│  → 或标记为 stale，下次查询时 bypass                        │
+└───────────────────────────────────────────────────────────┘
+```
+
+#### 关键设计决策（Design Doc 中需要讨论的）
+
+| 决策点 | 选项 | 需要实验验证的 |
+|--------|------|--------------|
+| **相似度阈值** | 0.90 / 0.92 / 0.95 | 不同阈值下的 precision vs recall trade-off |
+| **Permission hash 粒度** | per-user / per-role / per-effective-scope | 哪种粒度能在安全性和命中率之间取得平衡 |
+| **缓存存储** | OpenSearch Serverless vs DynamoDB + 自建向量索引 | 成本、延迟、运维复杂度对比 |
+| **TTL 策略** | 固定 TTL vs 事件驱动 invalidation vs hybrid | 数据新鲜度 vs 命中率 |
+| **Embedding 模型** | Titan Embeddings v2 vs Cohere Embed | 语义区分度（"revenue this quarter" vs "revenue last quarter" 能否区分）|
+
+#### 成功指标
+
+| 指标 | 目标 | 为什么重要 |
+|------|------|-----------|
+| Cache Hit Rate | >40% | 40% 的 LLM 调用被省掉 = 40% 成本节省 |
+| Permission Violation Rate | **0%** | 硬约束。一次泄露就是安全事故 |
+| Cache Precision | >95% | 缓存返回的答案必须正确（不能答非所问）|
+| P50 Latency (hit) | <100ms | 对比 miss 的 2-5s，体验提升 20-50x |
+| Cost per request (avg) | 降低 30-50% | 直接影响产品定价 |
+
+### 6.5 下一步：详细设计文档
+
+> 本节的 high-level 设计将在独立的设计文档中细化，包括：
+> - 具体的 synthetic data schema（模拟 Tradeshift 的发票数据）
+> - 模拟的查询工作负载（query workload patterns）
+> - 每个组件的具体 AWS 服务选型和配置
+> - 测试计划和 benchmark 方案
+> - 入职前 vs 入职后的 scope 划分
