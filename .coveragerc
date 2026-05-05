@@ -1,0 +1,29 @@
+# Coverage.py is a tool for measuring code coverage of Python programs.
+# for more info: https://coverage.readthedocs.io/en/latest/config.html
+[run]
+omit =
+    lindsey_aws_quick_suite_pre_intern_poc/docs/*
+    lindsey_aws_quick_suite_pre_intern_poc/tests/*
+    lindsey_aws_quick_suite_pre_intern_poc/vendor/*
+    lindsey_aws_quick_suite_pre_intern_poc/cdk/*
+    lindsey_aws_quick_suite_pre_intern_poc/_version.py
+    lindsey_aws_quick_suite_pre_intern_poc/cli.py
+    lindsey_aws_quick_suite_pre_intern_poc/paths.py
+
+[report]
+# Regexes for lines to exclude from consideration
+exclude_lines =
+    # Have to re-enable the standard pragma
+    pragma: no cover
+
+    # Don't complain about missing debug-only code:
+    def __repr__
+    if self\.debug
+
+    # Don't complain if tests don't hit defensive assertion code:
+    raise AssertionError
+    raise NotImplementedError
+
+    # Don't complain if non-runnable code isn't run:
+    if 0:
+    if __name__ == .__main__.:
